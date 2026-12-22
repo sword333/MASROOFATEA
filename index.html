@@ -6,6 +6,33 @@
     <title>مصروفــــــاتي - إدارة الدورات والديون المستقلة</title>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <style>
+        .card.toggle-card {
+            cursor: pointer;
+            user-select: none;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .card.toggle-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 0.3rem 1.75rem 0 rgba(58, 59, 69, 0.16);
+        }
+        .card.toggle-card .secret-val {
+            display: none;
+        }
+        .card.toggle-card .secret-placeholder {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.95rem;
+            color: #858796;
+            font-weight: 600;
+            margin: 0;
+        }
+        .card.toggle-card.revealed .secret-val {
+            display: block;
+        }
+        .card.toggle-card.revealed .secret-placeholder {
+            display: none;
+        }
         :root {
             --primary: #4e73df;
             --primary-hover: #2e59d9;
@@ -427,14 +454,34 @@
         
         <!-- لوحة الإحصائيات -->
         <div class="dashboard">
-            <div class="card"><h3>إجمالي الاشتراكات المحصلة (الحصص)</h3><p id="total-subscriptions">0.00 ر.ع</p></div>
-            <div class="card" style="border-right-color: var(--info);">
-                <h3 id="carried-card-title">المتبقي من دورة بتاريخ: --</h3>
-                <p id="total-carried-share" style="color: var(--info);">0.00 ر.ع</p>
+            <!-- دائماً ظاهر: صافي الرصيد المتاح -->
+            <div class="card balance">
+                <h3>صافي الرصيد المتاح للصندوق</h3>
+                <p id="net-balance">0.00 ر.ع</p>
             </div>
-            <div class="card expenses"><h3>إجمالي المصروفات الفعلية</h3><p id="total-expenses">0.00 ر.ع</p></div>
-            <div class="card balance"><h3>صافي الرصيد المتاح للصندوق</h3><p id="net-balance">0.00 ر.ع</p></div>
-            <div class="card debts"><h3>سجل الديون المتبقية (توثيقي فقط)</h3><p id="total-debts">0.00 ر.ع</p></div>
+            <!-- دائماً ظاهر: إجمالي المصروفات -->
+            <div class="card expenses">
+                <h3>إجمالي المصروفات الفعلية</h3>
+                <p id="total-expenses">0.00 ر.ع</p>
+            </div>
+            <!-- مخفي افتراضياً (اضغط للإظهار / الإخفاء) -->
+            <div class="card toggle-card" onclick="toggleDashboardCard(this)" title="اضغط للإظهار أو الإخفاء">
+                <h3>إجمالي الاشتراكات المحصلة (الحصص)</h3>
+                <p class="secret-placeholder"><i class="fas fa-eye-slash"></i> اضغط للإظهار •••••</p>
+                <div class="secret-val"><p id="total-subscriptions">0.00 ر.ع</p></div>
+            </div>
+            <!-- مخفي افتراضياً (اضغط للإظهار / الإخفاء) -->
+            <div class="card toggle-card" style="border-right-color: var(--info);" onclick="toggleDashboardCard(this)" title="اضغط للإظهار أو الإخفاء">
+                <h3 id="carried-card-title">المتبقي المرحّل من الدورة السابقة</h3>
+                <p class="secret-placeholder"><i class="fas fa-eye-slash"></i> اضغط للإظهار •••••</p>
+                <div class="secret-val"><p id="total-carried-share" style="color: var(--info);">0.00 ر.ع</p></div>
+            </div>
+            <!-- مخفي افتراضياً (اضغط للإظهار / الإخفاء) -->
+            <div class="card debts toggle-card" onclick="toggleDashboardCard(this)" title="اضغط للإظهار أو الإخفاء">
+                <h3>سجل الديون المتبقية (توثيقي فقط)</h3>
+                <p class="secret-placeholder"><i class="fas fa-eye-slash"></i> اضغط للإظهار •••••</p>
+                <div class="secret-val"><p id="total-debts">0.00 ر.ع</p></div>
+            </div>
         </div>
 
         <!-- التبويبات -->
@@ -605,17 +652,7 @@
             <form id="form-expense" onsubmit="addExpense(event)">
                 <input type="hidden" id="ex-edit-index" value="-1">
                 <div class="form-group"><label>التاريخ</label><input type="date" id="ex-date" required></div>
-                <div class="form-group">
-                    <label>التصنيف الرئيسي</label>
-                    <select id="ex-category" onchange="handleCategoryChange()">
-                        <option value="طعام ومقاضي">🍖 طعام ومقاضي</option>
-                        <option value="فواتير وخدمات">⚡ فواتير وخدمات</option>
-                        <option value="صيانة">🛠️ صيانة</option>
-                        <option value="مستلزمات">📦 مستلزمات</option>
-                        <option value="أخرى">🏷️ أخرى (بيان مخصص)</option>
-                    </select>
-                </div>
-
+                
                 <!-- قسم الأصناف المتعددة داخل المصروف الواحد -->
                 <div class="form-group" style="background: #f1f5ff; padding: 12px; border-radius: 8px; border: 1px solid #d0dfff;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
@@ -1535,19 +1572,23 @@
         function getCarriedShareFromPrevSession(sess, shareholderName) {
             if (!sess || !Array.isArray(appData.sessions)) return 0;
             const sh = Array.isArray(sess.shareholders) ? sess.shareholders.find(s => s.name === shareholderName) : null;
-            if (sh && Number(sh.carriedShare) > 0) {
-                return Number(sh.carriedShare);
+
+            // إذا تم تهيئة أو تعديل المرحّل لهذا المساهم نعتمد قيمته الدقيقة (حتى لو أصبحت 0 أو بالسالب بعد التغطية)
+            if (sh && sh.carriedInitialized) {
+                return Math.round((Number(sh.carriedShare) || 0) * 100) / 100;
+            }
+            if (sh && sh.carriedShare !== undefined && sh.carriedShare !== null && Number(sh.carriedShare) !== 0) {
+                return Math.round(Number(sh.carriedShare) * 100) / 100;
             }
             const idx = appData.sessions.findIndex(s => s.id === sess.id);
             if (idx > 0) {
                 const prevSess = appData.sessions[idx - 1];
                 const prevRem = getShareholderRemainingShare(prevSess, shareholderName);
-                return prevRem > 0 ? Math.round(prevRem * 100) / 100 : 0;
+                return Math.round(prevRem * 100) / 100;
             }
             return 0;
         }
 
-        // الرصيد المتاح في الدورة الحالية = (المدفوع في الدورة الحالية + المتبقي المرحّل من الدورة السابقة) - المصروفات
         function getShareholderRemainingShare(sess, shareholderName, excludeExpenseIndex = -1) {
             if (!sess) return 0;
             const sh = Array.isArray(sess.shareholders) ? sess.shareholders.find(s => s.name === shareholderName) : null;
@@ -1555,6 +1596,110 @@
             const carriedFromPrev = getCarriedShareFromPrevSession(sess, shareholderName);
             const spent = getShareholderSpent(sess, shareholderName, excludeExpenseIndex);
             return Math.round((currentPaid + carriedFromPrev - spent) * 100) / 100;
+        }
+
+        // تسوية وتغطية المبالغ السالبة تلقائياً (سواء من مصروفات الدورة الحالية أو عجز مرحّل من الدورة السابقة)
+        // عند إضافة دفعة جديدة أو زيادة المبلغ المدفوع لأحد المساهمين بحسابات دقيقة (بالبيسة/السنت)
+        function rebalanceMinusBalances(sess, fundedShareholderName) {
+            if (!sess || !Array.isArray(sess.shareholders)) return [];
+            const fundedSh = sess.shareholders.find(s => s.name === fundedShareholderName);
+            if (!fundedSh) return [];
+
+            // تثبيت قيمة الرصيد المرحّل للجميع قبل بدء التسوية الرياضية
+            sess.shareholders.forEach(s => {
+                if (!s.carriedInitialized) {
+                    s.carriedShare = getCarriedShareFromPrevSession(sess, s.name);
+                    s.carriedInitialized = true;
+                }
+            });
+
+            // الرصيد الفائض المتاح للمساهم الذي أضاف مبلغاً جديداً (بعد تغطية أي سالب على نفسه أولاً)
+            let fundedAvailCents = Math.round(getShareholderRemainingShare(sess, fundedSh.name) * 100);
+            if (fundedAvailCents <= 0) return [];
+
+            const transferLogs = [];
+
+            for (const minusSh of sess.shareholders) {
+                if (fundedAvailCents <= 0) break;
+                if (minusSh.name === fundedSh.name) continue;
+
+                const deficitCents = Math.round(-getShareholderRemainingShare(sess, minusSh.name) * 100);
+                if (deficitCents <= 0) continue;
+
+                const transferCents = Math.min(deficitCents, fundedAvailCents);
+                let remainingMoveCents = transferCents;
+
+                // أولاً: نقل المصروفات المتجاوزة من سجل مصروفات الدورة الحالية (من الأحدث للأقدم)
+                for (let i = sess.expenses.length - 1; i >= 0 && remainingMoveCents > 0; i--) {
+                    const exp = sess.expenses[i];
+
+                    if (!exp.isMultiPayer && exp.payer === minusSh.name) {
+                        const expCents = Math.round((Number(exp.amount) || 0) * 100);
+                        if (expCents <= 0) continue;
+                        const moveCents = Math.min(remainingMoveCents, expCents);
+
+                        if (moveCents === expCents) {
+                            exp.payer = fundedSh.name;
+                        } else {
+                            exp.isMultiPayer = true;
+                            exp.payersSplit = [
+                                { name: minusSh.name, amount: (expCents - moveCents) / 100 },
+                                { name: fundedSh.name, amount: moveCents / 100 }
+                            ];
+                            exp.payer = exp.payersSplit.map(p => `${p.name} (${p.amount.toFixed(2)})`).join(' ، ');
+                        }
+                        remainingMoveCents -= moveCents;
+                    } else if (exp.isMultiPayer && Array.isArray(exp.payersSplit)) {
+                        const mIdx = exp.payersSplit.findIndex(p => p.name === minusSh.name);
+                        if (mIdx === -1) continue;
+
+                        const partCents = Math.round((Number(exp.payersSplit[mIdx].amount) || 0) * 100);
+                        if (partCents <= 0) continue;
+
+                        const moveCents = Math.min(remainingMoveCents, partCents);
+                        const newMinusCents = partCents - moveCents;
+
+                        if (newMinusCents <= 0) {
+                            exp.payersSplit.splice(mIdx, 1);
+                        } else {
+                            exp.payersSplit[mIdx].amount = newMinusCents / 100;
+                        }
+
+                        const fEntry = exp.payersSplit.find(p => p.name === fundedSh.name);
+                        if (fEntry) {
+                            fEntry.amount = (Math.round((Number(fEntry.amount) || 0) * 100) + moveCents) / 100;
+                        } else {
+                            exp.payersSplit.push({ name: fundedSh.name, amount: moveCents / 100 });
+                        }
+
+                        if (exp.payersSplit.length === 1) {
+                            exp.isMultiPayer = false;
+                            exp.payer = exp.payersSplit[0].name;
+                            exp.payersSplit = [];
+                        } else {
+                            exp.payer = exp.payersSplit.map(p => `${p.name} (${Number(p.amount).toFixed(2)})`).join(' ، ');
+                        }
+                        remainingMoveCents -= moveCents;
+                    }
+                }
+
+                // ثانياً: إذا تبقى سالب (عجز مرحّل من الدورة السابقة)، يتم تحويله رياضياً عبر carriedShare
+                if (remainingMoveCents > 0) {
+                    const minusCarriedCents = Math.round((Number(minusSh.carriedShare) || 0) * 100);
+                    const fundedCarriedCents = Math.round((Number(fundedSh.carriedShare) || 0) * 100);
+
+                    minusSh.carriedShare = (minusCarriedCents + remainingMoveCents) / 100;
+                    fundedSh.carriedShare = (fundedCarriedCents - remainingMoveCents) / 100;
+                    minusSh.carriedInitialized = true;
+                    fundedSh.carriedInitialized = true;
+                    remainingMoveCents = 0;
+                }
+
+                fundedAvailCents -= transferCents;
+                transferLogs.push(`• تم تحويل (${formatCurrency(transferCents / 100)}) من السالب المتجاوز على (${minusSh.name}) إلى رصيد (${fundedSh.name}).`);
+            }
+
+            return transferLogs;
         }
         // --- المزامنة والحفظ ---
         async function fetchFromDrive() {
@@ -1641,11 +1786,16 @@
                 activeSess.debts.forEach(d => {
                     const remaining = (Number(d.total) || 0) - (Number(d.paid) || 0);
                     if (remaining > 0) {
+                        // إزالة أي تكرار سابق لكلمة (مرحّل) وإضافتها مرة واحدة فقط
+                        const cleanCreditor = (d.creditor || '').replace(/\s*\(مرحّل\)/g, '').trim();
                         carriedDebts.push({
                             id: 'DBT-CR-' + Date.now().toString().slice(-4) + Math.floor(Math.random()*10),
-                            creditor: d.creditor + ' (مرحّل)',
+                            creditor: cleanCreditor + ' (مرحّل)',
                             date: startDate,
                             deadline: d.deadline || '',
+                            deadlineMode: d.deadlineMode || 'manual',
+                            firstInstallmentDate: d.firstInstallmentDate || '',
+                            installmentPeriod: d.installmentPeriod || 'monthly',
                             total: remaining,
                             sessionAmount: d.sessionAmount || remaining,
                             paid: 0,
@@ -1656,12 +1806,12 @@
                 });
             }
 
-            // ترحيل الأرصدة المتبقية من الدورة السابقة تلقائياً كميزانية متاحة في الدورة الجديدة
+            // حفظ جميع الأرصدة المرحّلة من الدورة السابقة (سواء الموجبة أو السالبة)
             const remainingSharesMap = {};
             if (activeSess && Array.isArray(activeSess.shareholders)) {
                 activeSess.shareholders.forEach(s => {
                     const remShare = getShareholderRemainingShare(activeSess, s.name);
-                    if (remShare > 0) {
+                    if (remShare !== 0) {
                         remainingSharesMap[s.name] = remShare;
                     }
                 });
@@ -1677,8 +1827,9 @@
                         quota: c.quota,
                         paid: 0,
                         carriedShare: carriedAmount,
-                        carriedFromSession: carriedAmount > 0 ? activeSess.name : '',
-                        carriedFromDate: carriedAmount > 0 ? (activeSess.startDate || '') : ''
+                        carriedInitialized: true,
+                        carriedFromSession: carriedAmount !== 0 ? activeSess.name : '',
+                        carriedFromDate: carriedAmount !== 0 ? (activeSess.startDate || '') : ''
                     });
                 });
             }
@@ -1700,9 +1851,8 @@
             closeModal('modal-new-session');
             renderUI();
             pushToDrive();
-            alert('تم بدء الدورة الجديدة بنجاح، وإضافة المتبقي من الدورة السابقة كرصيد متاح في هذه الدورة.');
+            alert('تم بدء الدورة الجديدة بنجاح، وترحيل الديون والأرصدة (الموجبة والسالبة) بدقة.');
         }
-
         window.quickPayInstallment = function(debtIndex) {
             const sess = getCurrentSession();
             const debt = sess.debts[debtIndex];
@@ -1835,7 +1985,9 @@
                 const shCarriedDate = s.carriedFromDate || prevSessDate || '';
                 const carriedBadge = carriedShare > 0
                     ? `<div style="margin-top:4px;"><span class="badge success"><i class="fas fa-wallet"></i> رصيد متاح مرحّل من دورة (${shCarriedDate}): ${formatCurrency(carriedShare)}</span></div>`
-                    : '';
+                    : (carriedShare < 0
+                        ? `<div style="margin-top:4px;"><span class="badge danger"><i class="fas fa-exclamation-circle"></i> عجز/سالب مرحّل من دورة (${shCarriedDate}): ${formatCurrency(carriedShare)}</span></div>`
+                        : '');
 
                 let shareColor = 'var(--success)';
                 let shareBadge = '<span class="badge success">متاح للصرف</span>';
@@ -2070,22 +2222,39 @@
             if (existingPerm) existingPerm.quota = quota;
             else appData.permanentContributors.push({ name, quota });
 
+            let addedExtraPayment = false;
+
             if (editIndex > -1 && sess.shareholders[editIndex]) {
+                const oldPaid = Number(sess.shareholders[editIndex].paid) || 0;
                 sess.shareholders[editIndex].name = name;
                 sess.shareholders[editIndex].quota = quota;
                 sess.shareholders[editIndex].paid = paid;
+                if (paid > oldPaid) addedExtraPayment = true;
             } else {
+                const initialCarried = getCarriedShareFromPrevSession(sess, name);
                 sess.shareholders.push({
                     id: 'SH-' + Date.now().toString().slice(-4),
                     name: name,
                     quota: quota,
-                    paid: paid
+                    paid: paid,
+                    carriedShare: initialCarried,
+                    carriedInitialized: true
                 });
+                if (paid > 0) addedExtraPayment = true;
+            }
+
+            let logs = [];
+            if (addedExtraPayment) {
+                logs = rebalanceMinusBalances(sess, name);
             }
 
             closeModal('modal-shareholder');
             renderUI();
             pushToDrive();
+
+            if (logs.length > 0) {
+                alert(`✅ تمت التسوية التلقائية للمبالغ السالبة بنجاح:\n\n${logs.join('\n')}`);
+            }
         };
 
         window.editShareholder = function(index) {
@@ -2564,13 +2733,24 @@
             if (id === 'modal-debt') resetAttachmentFields('db');
         };
 
+       window.toggleDashboardCard = function(cardEl) {
+            if (!cardEl) return;
+            cardEl.classList.toggle('revealed');
+        };
+
+        function hideAllSecretDashboardCards() {
+            document.querySelectorAll('.dashboard .card.toggle-card.revealed').forEach(card => {
+                card.classList.remove('revealed');
+            });
+        }
+
         window.openTab = function(tabId, ev) {
             document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
             document.getElementById(tabId).classList.add('active');
             if (ev && ev.currentTarget) ev.currentTarget.classList.add('active');
+            hideAllSecretDashboardCards();
         };
-
         window.handleCategoryChange = function() {
             const mainCat = document.getElementById('ex-category').value;
             const firstItemCat = document.querySelector('#ex-items-container .ex-item-row .item-cat');
