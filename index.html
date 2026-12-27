@@ -1872,6 +1872,14 @@
                 pushToDrive();
             }
         };
+const formatCurrency = (num) => Number(num || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ر.ع';
+        const getStatusBadge = (remaining, total) => {
+            if (remaining <= 0) return '<span class="badge success">مكتمل بالكامل</span>';
+            if (remaining >= total) return '<span class="badge danger">غير مسدد</span>';
+            return '<span class="badge warning">مسدد جزئياً</span>';
+        };
+        
+     
         function switchSession(sessId) {
             appData.viewingSessionId = sessId;
             renderUI();
