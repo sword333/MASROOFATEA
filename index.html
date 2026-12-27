@@ -1773,7 +1773,58 @@
             document.getElementById('new-session-name').value = 'دورة شهر ' + (new Date().getMonth() + 1) + ' - ' + new Date().getFullYear();
             openModal('modal-new-session');
         }
+function getCleanDebtName(creditor) {
+            return (creditor || '').replace(/\s*\(مرحّل\)/g, '').trim();
+        }
 
+        // حساب إجمالي الدين الأصلي، وإجمالي المدفوع في الدورات السابقة + الدورة الحالية، والمتبقي الفعلي
+        function getDebtCumulativeStats(sess, debt) {
+            if (!sess || !debt) {
+                return { originalTotal: 0, previousPaid: 0, currentSessionPaid: 0, totalPaid: 0, remaining: 0 };
+            }
+
+            const isCarried = Boolean(debt.isCumulativeModel || debt.debtGroupId || /\(مرحّل\)/.test(debt.creditor || ''));
+            const sessIdx = Array.isArray(appData.sessions) ? appData.sessions.findIndex(s => s.id === sess.id) : -1;
+
+            let prevStats = null;
+            if (isCarried && sessIdx > 0) {
+                const cleanName = getCleanDebtName(debt.creditor);
+                for (let i = sessIdx - 1; i >= 0; i--) {
+                    const prevSess = appData.sessions[i];
+                    if (!prevSess || !Array.isArray(prevSess.debts)) continue;
+                    const match = prevSess.debts.find(pd => {
+                        if (debt.debtGroupId && pd.debtGroupId && debt.debtGroupId === pd.debtGroupId) return true;
+                        if (debt.debtGroupId && pd.id === debt.debtGroupId) return true;
+                        return getCleanDebtName(pd.creditor) === cleanName;
+                    });
+                    if (match) {
+                        prevStats = getDebtCumulativeStats(prevSess, match);
+                        break;
+                    }
+                }
+            }
+
+            if (debt.isCumulativeModel) {
+                const storedPrevPaid = Number(debt.previousPaid) || 0;
+                const currentSessionPaid = Math.max(0, Math.round(((Number(debt.paid) || 0) - storedPrevPaid) * 100) / 100);
+                const livePrevPaid = prevStats ? prevStats.totalPaid : storedPrevPaid;
+                const originalTotal = prevStats ? Math.max(prevStats.originalTotal, Number(debt.total) || 0) : (Number(debt.total) || 0);
+                const totalPaid = Math.round((livePrevPaid + currentSessionPaid) * 100) / 100;
+                const remaining = Math.max(0, Math.round((originalTotal - totalPaid) * 100) / 100);
+                return { originalTotal, previousPaid: livePrevPaid, currentSessionPaid, totalPaid, remaining };
+            }
+
+            // دعم السجلات المرحلة سابقاً قبل هذا التحديث تلقائياً
+            const currentSessionPaid = Number(debt.paid) || 0;
+            const previousPaid = prevStats ? prevStats.totalPaid : 0;
+            const originalTotal = prevStats
+                ? Math.round((previousPaid + (Number(debt.total) || 0)) * 100) / 100
+                : (Number(debt.total) || 0);
+            const totalPaid = Math.round((previousPaid + currentSessionPaid) * 100) / 100;
+            const remaining = Math.max(0, Math.round((originalTotal - totalPaid) * 100) / 100);
+
+            return { originalTotal, previousPaid, currentSessionPaid, totalPaid, remaining };
+        }
        function confirmStartNewSession() {
             const name = document.getElementById('new-session-name').value.trim() || 'دورة جديدة';
             const startDate = document.getElementById('new-session-date').value || new Date().toISOString().split('T')[0];
@@ -1784,22 +1835,25 @@
             const carriedDebts = [];
             if (activeSess && Array.isArray(activeSess.debts)) {
                 activeSess.debts.forEach(d => {
-                    const remaining = (Number(d.total) || 0) - (Number(d.paid) || 0);
-                    if (remaining > 0) {
-                        // إزالة أي تكرار سابق لكلمة (مرحّل) وإضافتها مرة واحدة فقط
-                        const cleanCreditor = (d.creditor || '').replace(/\s*\(مرحّل\)/g, '').trim();
+                    const stats = getDebtCumulativeStats(activeSess, d);
+                    if (stats.remaining > 0) {
+                        const cleanCreditor = getCleanDebtName(d.creditor);
                         carriedDebts.push({
-                            id: 'DBT-CR-' + Date.now().toString().slice(-4) + Math.floor(Math.random()*10),
+                            id: 'DBT-CR-' + Date.now().toString().slice(-4) + Math.floor(Math.random() * 10),
+                            debtGroupId: d.debtGroupId || d.id || cleanCreditor,
                             creditor: cleanCreditor + ' (مرحّل)',
-                            date: startDate,
+                            date: d.date || startDate,
+                            carriedDate: startDate,
                             deadline: d.deadline || '',
                             deadlineMode: d.deadlineMode || 'manual',
                             firstInstallmentDate: d.firstInstallmentDate || '',
                             installmentPeriod: d.installmentPeriod || 'monthly',
-                            total: remaining,
-                            sessionAmount: d.sessionAmount || remaining,
-                            paid: 0,
-                            paymentHistory: [],
+                            total: stats.originalTotal,       // إجمالي الدين الأصلي
+                            previousPaid: stats.totalPaid,    // إجمالي ما سُدد في الدورات السابقة
+                            paid: stats.totalPaid,            // إجمالي المسدد التراكمي
+                            sessionAmount: d.sessionAmount || stats.remaining,
+                            paymentHistory: [],               // دفعات هذه الدورة فقط
+                            isCumulativeModel: true,
                             attachment: d.attachment || null
                         });
                     }
@@ -1858,18 +1912,23 @@
             const debt = sess.debts[debtIndex];
             if (!debt) return;
 
-            const remaining = (Number(debt.total) || 0) - (Number(debt.paid) || 0);
-            if (remaining <= 0) return alert('هذا الدين مكتمل السداد بالفعل!');
+            const stats = getDebtCumulativeStats(sess, debt);
+            if (stats.remaining <= 0) return alert('هذا الدين مكتمل السداد بالفعل!');
 
-            let payAmount = Number(debt.sessionAmount) || remaining;
-            if (payAmount > remaining) payAmount = remaining;
+            let payAmount = Number(debt.sessionAmount) || stats.remaining;
+            if (payAmount > stats.remaining) payAmount = stats.remaining;
 
-            const confirmed = confirm(`تأكيد تسجيل دفعة للدائن (${debt.creditor}) بمبلغ: ${formatCurrency(payAmount)}؟\n\n(ملاحظة: هذا تسجيل توثيقي فقط؛ لن يخصم من أسهم المساهمين ولن يضاف للمصروفات).`);
+            const confirmed = confirm(
+                `تأكيد تسجيل دفعة للدائن (${debt.creditor}) بمبلغ: ${formatCurrency(payAmount)}؟\n` +
+                `• إجمالي المسدد بعد الدفعة: ${formatCurrency(stats.totalPaid + payAmount)}\n` +
+                `• المتبقي بعد الدفعة: ${formatCurrency(Math.max(0, stats.remaining - payAmount))}\n\n` +
+                `(ملاحظة: هذا تسجيل توثيقي فقط؛ لن يخصم من أسهم المساهمين ولن يضاف للمصروفات).`
+            );
             if (!confirmed) return;
 
             if (!Array.isArray(debt.paymentHistory)) debt.paymentHistory = [];
             debt.paymentHistory.push(payAmount);
-            debt.paid = (Number(debt.paid) || 0) + payAmount;
+            debt.paid = Math.round(((Number(debt.paid) || 0) + payAmount) * 100) / 100;
 
             renderUI();
             pushToDrive();
@@ -1880,26 +1939,29 @@
             const debt = sess.debts[debtIndex];
             if (!debt) return;
 
+            const stats = getDebtCumulativeStats(sess, debt);
             if (!Array.isArray(debt.paymentHistory)) debt.paymentHistory = [];
 
+            const minPaidFloor = debt.isCumulativeModel ? (Number(debt.previousPaid) || 0) : 0;
+
             if (debt.paymentHistory.length > 0) {
-                const lastAmount = debt.paymentHistory.pop();
-                if (confirm(`هل تريد التراجع عن تسجيل الدفعة الأخيرة بمبلغ: ${formatCurrency(lastAmount)} وإعادتها لمبلغ الدين غير المسدد؟`)) {
-                    debt.paid = Math.max(0, (Number(debt.paid) || 0) - lastAmount);
+                const lastAmount = debt.paymentHistory[debt.paymentHistory.length - 1];
+                if (confirm(`هل تريد التراجع عن تسجيل الدفعة الأخيرة في هذه الدورة بمبلغ: ${formatCurrency(lastAmount)}؟`)) {
+                    debt.paymentHistory.pop();
+                    debt.paid = Math.max(minPaidFloor, Math.round(((Number(debt.paid) || 0) - lastAmount) * 100) / 100);
                     renderUI();
                     pushToDrive();
                 }
-            } else if ((Number(debt.paid) || 0) > 0) {
-                if (confirm(`هل ترغب في إعادة الدين بالكامل كغير مسدد (تصفير المسدد البالغ: ${formatCurrency(debt.paid)})؟`)) {
-                    debt.paid = 0;
+            } else if (stats.currentSessionPaid > 0) {
+                if (confirm(`هل ترغب في التراجع عن المبلغ المسدد في هذه الدورة فقط (${formatCurrency(stats.currentSessionPaid)}) مع الإبقاء على مسدد الدورات السابقة (${formatCurrency(stats.previousPaid)})؟`)) {
+                    debt.paid = minPaidFloor;
                     renderUI();
                     pushToDrive();
                 }
             } else {
-                alert('لا توجد دفعات مسجلة على هذا الدين للتراجع عنها.');
+                alert('لا توجد دفعات مسجلة في هذه الدورة للتراجع عنها (الدفعات السابقة مسجلة في الدورات السابقة).');
             }
         };
-
         let transferTarget = { type: '', index: -1 };
 
         window.openTransferModal = function(type, index) {
@@ -2067,28 +2129,34 @@
             }
 
             document.getElementById('debts-body').innerHTML = sess.debts.map((d, index) => {
-                const remaining = (Number(d.total) || 0) - (Number(d.paid) || 0);
-                const isPaidFull = remaining <= 0;
-                totalRemainingDebts += Math.max(0, remaining);
+                const stats = getDebtCumulativeStats(sess, d);
+                const isPaidFull = stats.remaining <= 0;
+                totalRemainingDebts += stats.remaining;
 
                 if (isPaidFull && !showPaidDebts) return '';
 
-                const hasPaidAmount = (Number(d.paid) || 0) > 0;
+                const canUndoThisSession = stats.currentSessionPaid > 0 || (Array.isArray(d.paymentHistory) && d.paymentHistory.length > 0);
+                const paidBreakdown = stats.previousPaid > 0
+                    ? `<div style="font-size:11px; color:#858796; margin-top:2px;">سابقاً: ${formatCurrency(stats.previousPaid)} | هذه الدورة: ${formatCurrency(stats.currentSessionPaid)}</div>`
+                    : '';
 
                 return `<tr>
                     <td><strong>${d.creditor}</strong></td>
                     <td>${d.date}</td>
                     <td>${d.deadline || 'غير محدد'}</td>
-                    <td>${formatCurrency(d.total)}</td>
+                    <td><strong>${formatCurrency(stats.originalTotal)}</strong></td>
                     <td><strong style="color:var(--purple)">${formatCurrency(d.sessionAmount || 0)}</strong></td>
-                    <td>${formatCurrency(d.paid)}</td>
-                    <td dir="ltr" style="font-weight:bold; color:${isPaidFull ? 'var(--success)' : 'var(--danger)'}">${formatCurrency(remaining)}</td>
-                    <td>${getStatusBadge(remaining, d.total)}</td>
+                    <td>
+                        <strong>${formatCurrency(stats.totalPaid)}</strong>
+                        ${paidBreakdown}
+                    </td>
+                    <td dir="ltr" style="font-weight:bold; color:${isPaidFull ? 'var(--success)' : 'var(--danger)'}">${formatCurrency(stats.remaining)}</td>
+                    <td>${getStatusBadge(stats.remaining, stats.originalTotal)}</td>
                     <td>${renderAttachmentAction(d, 'debts', index)}</td>
                     <td>
                         <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
                             ${!isPaidFull ? `<button class="btn btn-sm btn-success" onclick="quickPayInstallment(${index})" title="تسجيل سداد القسط توثيقياً"><i class="fas fa-check"></i> تسجيل سداد</button>` : '<span class="badge success">مسدد</span>'}
-                            ${hasPaidAmount ? `<button class="btn btn-sm btn-warning" onclick="undoDebtPayment(${index})" title="تراجع عن السداد في حال الضغط بالخطأ"><i class="fas fa-undo"></i> تراجع</button>` : ''}
+                            ${canUndoThisSession ? `<button class="btn btn-sm btn-warning" onclick="undoDebtPayment(${index})" title="تراجع عن السداد المسجل في هذه الدورة"><i class="fas fa-undo"></i> تراجع</button>` : ''}
                         </div>
                     </td>
                     <td>
@@ -2483,29 +2551,38 @@
             e.preventDefault();
             const sess = getCurrentSession();
             const editIndex = parseInt(document.getElementById('db-edit-index').value);
-            const existingAtt = (editIndex > -1 && sess.debts[editIndex]) ? sess.debts[editIndex].attachment : null;
+            const existing = (editIndex > -1 && sess.debts[editIndex]) ? sess.debts[editIndex] : null;
+            const existingAtt = existing ? existing.attachment : null;
             const attachmentData = getAttachmentData('db', existingAtt);
             if (attachmentData === false) return;
 
             const deadlineMode = document.querySelector('input[name="db-deadline-mode"]:checked')?.value || 'manual';
             if (deadlineMode === 'auto') calculatePredictedDebtEndDate();
 
+            const prevStats = existing ? getDebtCumulativeStats(sess, existing) : null;
+            const inputTotal = parseFloat(document.getElementById('db-total').value) || 0;
+            const inputPaid = parseFloat(document.getElementById('db-paid').value) || 0;
+            const prevPaidVal = prevStats ? Math.min(prevStats.previousPaid, inputPaid) : 0;
+
             const debtObj = {
-                id: (editIndex > -1 && sess.debts[editIndex]) ? sess.debts[editIndex].id : 'DBT-' + Date.now().toString().slice(-4),
+                id: existing ? existing.id : 'DBT-' + Date.now().toString().slice(-4),
+                debtGroupId: existing ? (existing.debtGroupId || existing.id) : ('GRP-' + Date.now().toString().slice(-5)),
                 creditor: document.getElementById('db-creditor').value.trim(),
                 date: document.getElementById('db-date').value,
                 deadline: document.getElementById('db-deadline').value,
                 deadlineMode: deadlineMode,
                 firstInstallmentDate: document.getElementById('db-first-installment-date')?.value || '',
                 installmentPeriod: document.getElementById('db-installment-period')?.value || 'monthly',
-                total: parseFloat(document.getElementById('db-total').value) || 0,
+                total: inputTotal,
+                previousPaid: prevPaidVal,
+                paid: inputPaid,
                 sessionAmount: parseFloat(document.getElementById('db-session-amount').value) || 0,
-                paid: parseFloat(document.getElementById('db-paid').value) || 0,
-                paymentHistory: (editIndex > -1 && sess.debts[editIndex]) ? (sess.debts[editIndex].paymentHistory || []) : [],
+                paymentHistory: existing ? (existing.paymentHistory || []) : [],
+                isCumulativeModel: true,
                 attachment: attachmentData
             };
 
-            if (editIndex > -1 && sess.debts[editIndex]) sess.debts[editIndex] = debtObj;
+            if (existing) sess.debts[editIndex] = debtObj;
             else sess.debts.push(debtObj);
 
             closeModal('modal-debt');
@@ -2514,15 +2591,19 @@
         };
 
         window.editDebt = function(index) {
-            const d = getCurrentSession().debts[index];
+            const sess = getCurrentSession();
+            const d = sess.debts[index];
             if (!d) return;
+
+            const stats = getDebtCumulativeStats(sess, d);
+
             document.getElementById('db-edit-index').value = index;
             document.getElementById('db-creditor').value = d.creditor;
             document.getElementById('db-date').value = d.date;
             document.getElementById('db-deadline').value = d.deadline;
-            document.getElementById('db-total').value = d.total;
+            document.getElementById('db-total').value = stats.originalTotal;
             document.getElementById('db-session-amount').value = d.sessionAmount || 0;
-            document.getElementById('db-paid').value = d.paid;
+            document.getElementById('db-paid').value = stats.totalPaid;
 
             const savedMode = d.deadlineMode || 'manual';
             const modeRadio = document.querySelector(`input[name="db-deadline-mode"][value="${savedMode}"]`);
@@ -2551,6 +2632,40 @@
             openModal('modal-debt');
         };
 
+        window.sendDebtCycleEmail = async function() {
+            const sess = getCurrentSession();
+            const email = (document.getElementById('debt-notify-email')?.value || appData.notificationEmail || '').trim();
+            if (!email) return alert('الرجاء إدخال البريد الإلكتروني أولاً في حقل الإشعارات.');
+
+            const unpaidDebts = sess.debts
+                .map(d => ({ debt: d, stats: getDebtCumulativeStats(sess, d) }))
+                .filter(item => item.stats.remaining > 0);
+
+            if (unpaidDebts.length === 0) return alert('لا توجد ديون غير مسددة في هذه الدورة لإرسال إشعار بها!');
+
+            const subject = `إشعار ديون والتزامات: ${sess.name} - تطبيق مصروفاتي`;
+            const bodyLines = [
+                `مرحباً،`,
+                `إليك ملخص الديون والالتزامات المستحقة في (${sess.name}):`,
+                `----------------------------------------`,
+                ...unpaidDebts.map(({ debt: d, stats }, i) => {
+                    return `${i+1}. الدائن: ${d.creditor} | الإجمالي: ${formatCurrency(stats.originalTotal)} | إجمالي المسدد: ${formatCurrency(stats.totalPaid)} | المتبقي: ${formatCurrency(stats.remaining)} | قسط الدورة: ${formatCurrency(d.sessionAmount || stats.remaining)} | الاستحقاق: ${d.deadline || 'غير محدد'}`;
+                }),
+                `----------------------------------------`,
+                `تم الإرسال من نظام مصروفاتي.`
+            ].join('\n');
+
+            try {
+                await fetch(GOOGLE_SCRIPT_URL, {
+                    method: 'POST',
+                    headers: { "Content-Type": "text/plain;charset=utf-8" },
+                    body: JSON.stringify({ ...appData, emailAction: { to: email, subject, body: bodyLines } })
+                });
+            } catch (err) {}
+
+            window.location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyLines)}`;
+        };
+        
         window.deleteRecord = function(collection, index) {
             if (confirm('هل أنت متأكد من حذف هذا السجل نهائياً؟')) {
                 getCurrentSession()[collection].splice(index, 1);
@@ -2684,38 +2799,7 @@
             pushToDrive();
         };
 
-        window.sendDebtCycleEmail = async function() {
-            const sess = getCurrentSession();
-            const email = (document.getElementById('debt-notify-email')?.value || appData.notificationEmail || '').trim();
-            if (!email) return alert('الرجاء إدخال البريد الإلكتروني أولاً في حقل الإشعارات.');
-
-            const unpaidDebts = sess.debts.filter(d => ((Number(d.total) || 0) - (Number(d.paid) || 0)) > 0);
-            if (unpaidDebts.length === 0) return alert('لا توجد ديون غير مسددة في هذه الدورة لإرسال إشعار بها!');
-
-            const subject = `إشعار ديون والتزامات: ${sess.name} - تطبيق مصروفاتي`;
-            const bodyLines = [
-                `مرحباً،`,
-                `إليك ملخص الديون والالتزامات المستحقة في (${sess.name}):`,
-                `----------------------------------------`,
-                ...unpaidDebts.map((d, i) => {
-                    const rem = (Number(d.total) || 0) - (Number(d.paid) || 0);
-                    return `${i+1}. الدائن: ${d.creditor} | قسط الدورة: ${formatCurrency(d.sessionAmount || rem)} | المتبقي الكلي: ${formatCurrency(rem)} | الاستحقاق: ${d.deadline || 'غير محدد'}`;
-                }),
-                `----------------------------------------`,
-                `تم الإرسال من نظام مصروفاتي.`
-            ].join('\n');
-
-            try {
-                await fetch(GOOGLE_SCRIPT_URL, {
-                    method: 'POST',
-                    headers: { "Content-Type": "text/plain;charset=utf-8" },
-                    body: JSON.stringify({ ...appData, emailAction: { to: email, subject, body: bodyLines } })
-                });
-            } catch (err) {}
-
-            window.location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyLines)}`;
-        };
-
+        
         window.closeModal = function(id) {
             const m = document.getElementById(id);
             if (!m) return;
