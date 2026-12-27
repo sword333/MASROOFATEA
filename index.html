@@ -1803,10 +1803,7 @@
             }
         }
 
-       let lastPostResponse = "";
-        let lastLocalSaveOk = true;
-
-        let lastPostResponse = "";
+    let lastPostResponse = "";
         let lastLocalSaveOk = true;
 
         async function pushToDrive() {
@@ -1912,20 +1909,7 @@
             }
         };
 
-            const msg =
-                `📦 حجم البيانات: ${payloadKB} KB | حفظ الجهاز (LocalStorage): ${lastLocalSaveOk ? '✅ نجح' : '❌ ممتلئ/فشل'}\n` +
-                `🕒 وقت الجهاز: ${new Date(Number(appData.lastUpdated) || 0).toLocaleString()}\n` +
-                `📱 بيانات الجهاز:\n${localInfo}\n\n` +
-                `☁️ بيانات Google Drive الفعلية الآن:\n${driveStatusText}\n\n` +
-                `📡 آخر رد من خادم Drive عند الحفظ:\n${lastPostResponse || 'لا يوجد بعد'}\n` +
-                (lastSyncError ? `\n❌ آخر خطأ:\n${lastSyncError}\n` : '') +
-                `\nهل تريد إعادة إرسال البيانات إلى Drive الآن؟`;
-
-            if (confirm(msg)) {
-                pushToDrive();
-            }
-        };
-const formatCurrency = (num) => Number(num || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ر.ع';
+        const formatCurrency = (num) => Number(num || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ر.ع';
         const getStatusBadge = (remaining, total) => {
             if (remaining <= 0) return '<span class="badge success">مكتمل بالكامل</span>';
             if (remaining >= total) return '<span class="badge danger">غير مسدد</span>';
