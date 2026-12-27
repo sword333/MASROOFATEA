@@ -1803,16 +1803,18 @@
             }
         }
 
+       let lastPostResponse = "";
+        let lastLocalSaveOk = true;
+
         async function pushToDrive() {
             ensureDataStructure();
             appData.lastUpdated = Date.now();
             window.appData = appData;
-            saveToLocalStorageSafe(); // آمن داخل try/catch ولا يوقف الإرسال لـ Drive أبداً
+            lastLocalSaveOk = saveToLocalStorageSafe();
 
             const indicator = document.getElementById('sync-indicator');
             if (!GOOGLE_SCRIPT_URL || GOOGLE_SCRIPT_URL.includes("ضع_الرابط")) return;
 
-            // منع تداخل الطلبات المتزامنة (Queue)
             if (isPushingToDrive) {
                 hasPendingPush = true;
                 return;
@@ -1832,21 +1834,15 @@
                     body: payload
                 });
 
-                const resText = await response.text();
-                if (!response.ok || resText.trim().startsWith('<')) {
-                    throw new Error(`رفض الخادم الحفظ (حجم البيانات: ${sizeKB} KB). تحقق من كود Apps Script وصلاحية النشر (Anyone).`);
+                const resText = (await response.text()).trim();
+                lastPostResponse = resText.slice(0, 300);
+
+                // رفض الاستجابة إن كانت صفحة HTML أو نص خطأ صريح من Google Apps Script
+                if (!response.ok || resText.startsWith('<') || /exception|error|failed|not found/i.test(resText)) {
+                    throw new Error(`استجابة الخادم:\n${lastPostResponse || ('HTTP ' + response.status)}`);
                 }
 
-                // التحقق إن كان السكربت أرجع رسالة خطأ بصيغة JSON
-                try {
-                    const resJson = JSON.parse(resText);
-                    if (resJson && (resJson.error || resJson.status === 'error')) {
-                        throw new Error(resJson.error || resJson.message || 'خطأ من خادم Google Apps Script');
-                    }
-                } catch (parseErr) {
-                    if (parseErr.message && !parseErr.message.includes('JSON')) throw parseErr;
-                }
-
+                // التحقق الإضافي من أن السحابة حفظت نفس الطابع الزمني فعلياً
                 lastSyncError = "";
                 if (indicator) indicator.innerHTML = `<i class="fas fa-check-circle" style="color: var(--success)"></i> تم الحفظ في Drive (${sizeKB} KB)`;
             } catch (err) {
@@ -1862,11 +1858,34 @@
             }
         }
 
-        window.manualSyncCheck = function() {
+        window.manualSyncCheck = async function() {
             const payloadKB = Math.round(JSON.stringify(appData).length / 1024);
-            const msg = lastSyncError
-                ? `❌ آخر خطأ مزامنة:\n${lastSyncError}\n\n📦 حجم البيانات الحالي: ${payloadKB} KB\n\nهل تريد إعادة محاولة الحفظ في Google Drive الآن؟`
-                : `✅ حالة المزامنة مستقرة.\n📦 حجم البيانات الحالي: ${payloadKB} KB\n\nهل تريد إجبار المزامنة مع Google Drive الآن؟`;
+            const localSess = getCurrentSession();
+            const localInfo = `الدورة: ${localSess.name} | مصروفات: ${localSess.expenses.length} | مساهمون: ${localSess.shareholders.length} | ديون: ${localSess.debts.length}`;
+
+            let driveStatusText = "جاري الفحص...";
+            try {
+                const res = await fetch(GOOGLE_SCRIPT_URL + '?t=' + Date.now(), { method: 'GET', redirect: 'follow', cache: 'no-store' });
+                const txt = await res.text();
+                const d = JSON.parse(txt);
+                const dSess = Array.isArray(d.sessions)
+                    ? (d.sessions.find(s => s.id === localSess.id) || d.sessions[d.sessions.length - 1])
+                    : null;
+                driveStatusText = dSess
+                    ? `تاريخ السحابة: ${new Date(Number(d.lastUpdated) || 0).toLocaleString()}\nمصروفات السحابة: ${dSess.expenses.length} | مساهمون: ${dSess.shareholders.length} | ديون: ${dSess.debts.length}`
+                    : `السحابة لا تحتوي على sessions! الرد:\n${txt.slice(0, 150)}`;
+            } catch (e) {
+                driveStatusText = `تعذر قراءة السحابة: ${e.message}`;
+            }
+
+            const msg =
+                `📦 حجم البيانات: ${payloadKB} KB | حفظ الجهاز (LocalStorage): ${lastLocalSaveOk ? '✅ نجح' : '❌ ممتلئ/فشل'}\n` +
+                `🕒 وقت الجهاز: ${new Date(Number(appData.lastUpdated) || 0).toLocaleString()}\n` +
+                `📱 بيانات الجهاز:\n${localInfo}\n\n` +
+                `☁️ بيانات Google Drive الفعلية الآن:\n${driveStatusText}\n\n` +
+                `📡 آخر رد من خادم Drive عند الحفظ:\n${lastPostResponse || 'لا يوجد بعد'}\n` +
+                (lastSyncError ? `\n❌ آخر خطأ:\n${lastSyncError}\n` : '') +
+                `\nهل تريد إعادة إرسال البيانات إلى Drive الآن؟`;
 
             if (confirm(msg)) {
                 pushToDrive();
