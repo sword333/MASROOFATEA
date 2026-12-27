@@ -431,7 +431,7 @@
         <div class="header">
             <h2><i class="fas fa-wallet" style="color: var(--primary);"></i> مصروفــــــاتي</h2>
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                <span id="sync-indicator" style="font-size: 12px; font-weight: bold; color: var(--primary);"><i class="fas fa-cloud"></i> جاري الاتصال...</span>
+                <span id="sync-indicator" onclick="manualSyncCheck()" style="font-size: 12px; font-weight: bold; color: var(--primary); cursor: pointer;" title="اضغط لفحص حالة المزامنة أو إعادة المحاولة"><i class="fas fa-cloud"></i> جاري الاتصال...</span>
                 <button class="btn btn-sm" style="background: var(--dark);" onclick="changeAppPin()"><i class="fas fa-key"></i> الرمز</button>
                 <button class="btn btn-danger btn-sm" onclick="lockAppNow()"><i class="fas fa-lock"></i> قفل</button>
             </div>
@@ -1702,15 +1702,52 @@
             return transferLogs;
         }
         // --- المزامنة والحفظ ---
+        let isPushingToDrive = false;
+        let hasPendingPush = false;
+        let lastSyncError = "";
+
+        function saveToLocalStorageSafe() {
+            try {
+                localStorage.setItem('masroofat_appData', JSON.stringify(appData));
+                return true;
+            } catch (err) {
+                console.warn('LocalStorage quota exceeded:', err);
+                // محاولة حفظ نسخة خفيفة محلياً بدون صور المرفقات الثقيلة حتى لا تتوقف المزامنة السحابية
+                try {
+                    const liteCopy = JSON.parse(JSON.stringify(appData));
+                    if (Array.isArray(liteCopy.sessions)) {
+                        liteCopy.sessions.forEach(s => {
+                            (s.expenses || []).forEach(e => { delete e.attachments; delete e.attachment; });
+                            (s.debts || []).forEach(d => { delete d.attachment; });
+                        });
+                    }
+                    localStorage.setItem('masroofat_appData', JSON.stringify(liteCopy));
+                } catch (e2) {}
+                return false;
+            }
+        }
+
+        function isValidAppDataObject(obj) {
+            return obj && typeof obj === 'object' && !obj.error &&
+                   (Array.isArray(obj.sessions) || Array.isArray(obj.shareholders));
+        }
+
         async function fetchFromDrive() {
             const indicator = document.getElementById('sync-indicator');
+            let localTimestamp = 0;
+
             const localSaved = localStorage.getItem('masroofat_appData');
             if (localSaved) {
                 try {
-                    appData = JSON.parse(localSaved);
-                    ensureDataStructure();
-                    renderUI();
-                } catch(e) {}
+                    const parsedLocal = JSON.parse(localSaved);
+                    if (isValidAppDataObject(parsedLocal)) {
+                        appData = parsedLocal;
+                        localTimestamp = Number(appData.lastUpdated) || 0;
+                        ensureDataStructure();
+                        window.appData = appData;
+                        renderUI();
+                    }
+                } catch (e) {}
             }
 
             if (!GOOGLE_SCRIPT_URL || GOOGLE_SCRIPT_URL.includes("ضع_الرابط")) {
@@ -1720,48 +1757,121 @@
 
             if (indicator) indicator.innerHTML = '<i class="fas fa-sync fa-spin"></i> جاري المزامنة...';
             try {
-                const response = await fetch(GOOGLE_SCRIPT_URL + '?t=' + Date.now(), { method: 'GET', cache: 'no-store' });
-                const driveData = await response.json();
-                if (driveData && typeof driveData === 'object') {
-                    appData = driveData;
-                    ensureDataStructure();
-                    localStorage.setItem('masroofat_appData', JSON.stringify(appData));
-                    renderUI();
-                    if (indicator) indicator.innerHTML = '<i class="fas fa-check-circle" style="color: var(--success)"></i> متزامن مع Drive';
+                const response = await fetch(GOOGLE_SCRIPT_URL + '?t=' + Date.now(), {
+                    method: 'GET',
+                    redirect: 'follow',
+                    cache: 'no-store'
+                });
+
+                const rawText = await response.text();
+                if (!response.ok || rawText.trim().startsWith('<')) {
+                    throw new Error('استجابة غير صالحة من Google Apps Script (تحقق من صلاحية النشر: Anyone)');
                 }
+
+                const driveData = JSON.parse(rawText);
+                if (!isValidAppDataObject(driveData)) {
+                    // السحابة فارغة أو جديدة -> نرفع البيانات المحلية إذا وجدت
+                    if (localTimestamp > 0) {
+                        await pushToDrive();
+                    } else if (indicator) {
+                        indicator.innerHTML = '<i class="fas fa-check-circle" style="color: var(--success)"></i> متصل مع Drive';
+                    }
+                    return;
+                }
+
+                const driveTimestamp = Number(driveData.lastUpdated) || 0;
+
+                // إذا كانت بيانات الجهاز أحدث من السحابة (بسبب عدم اكتمال حفظ سابق)، لا نمسحها بل نرفعها للسحابة!
+                if (localTimestamp > driveTimestamp) {
+                    if (indicator) indicator.innerHTML = '<i class="fas fa-cloud-upload-alt" style="color: var(--warning)"></i> جاري رفع التعديلات المحلية...';
+                    await pushToDrive();
+                    return;
+                }
+
+                // بيانات السحابة أحدث أو متساوية -> نعتمدها
+                appData = driveData;
+                ensureDataStructure();
+                window.appData = appData;
+                saveToLocalStorageSafe();
+                renderUI();
+                lastSyncError = "";
+                if (indicator) indicator.innerHTML = '<i class="fas fa-check-circle" style="color: var(--success)"></i> متزامن مع Drive';
             } catch (err) {
-                if (indicator) indicator.innerHTML = '<i class="fas fa-exclamation-triangle" style="color: var(--warning)"></i> يعمل محلياً';
+                lastSyncError = err.message || String(err);
+                console.error('fetchFromDrive error:', err);
+                if (indicator) indicator.innerHTML = '<i class="fas fa-exclamation-triangle" style="color: var(--warning)"></i> يعمل محلياً (اضغط للتفاصيل)';
             }
         }
 
         async function pushToDrive() {
             ensureDataStructure();
             appData.lastUpdated = Date.now();
-            localStorage.setItem('masroofat_appData', JSON.stringify(appData));
+            window.appData = appData;
+            saveToLocalStorageSafe(); // آمن داخل try/catch ولا يوقف الإرسال لـ Drive أبداً
 
             const indicator = document.getElementById('sync-indicator');
             if (!GOOGLE_SCRIPT_URL || GOOGLE_SCRIPT_URL.includes("ضع_الرابط")) return;
 
+            // منع تداخل الطلبات المتزامنة (Queue)
+            if (isPushingToDrive) {
+                hasPendingPush = true;
+                return;
+            }
+
+            isPushingToDrive = true;
             if (indicator) indicator.innerHTML = '<i class="fas fa-cloud-upload-alt fa-pulse"></i> حفظ بالسحابة...';
+
             try {
-                await fetch(GOOGLE_SCRIPT_URL, {
+                const payload = JSON.stringify(appData);
+                const sizeKB = Math.round(payload.length / 1024);
+
+                const response = await fetch(GOOGLE_SCRIPT_URL, {
                     method: 'POST',
+                    redirect: 'follow',
                     headers: { "Content-Type": "text/plain;charset=utf-8" },
-                    body: JSON.stringify(appData)
+                    body: payload
                 });
-                if (indicator) indicator.innerHTML = '<i class="fas fa-check-circle" style="color: var(--success)"></i> تم الحفظ في Drive';
-            } catch(e) {
-                if (indicator) indicator.innerHTML = '<i class="fas fa-exclamation-triangle" style="color: var(--danger)"></i> حُفظ بالجهاز فقط';
+
+                const resText = await response.text();
+                if (!response.ok || resText.trim().startsWith('<')) {
+                    throw new Error(`رفض الخادم الحفظ (حجم البيانات: ${sizeKB} KB). تحقق من كود Apps Script وصلاحية النشر (Anyone).`);
+                }
+
+                // التحقق إن كان السكربت أرجع رسالة خطأ بصيغة JSON
+                try {
+                    const resJson = JSON.parse(resText);
+                    if (resJson && (resJson.error || resJson.status === 'error')) {
+                        throw new Error(resJson.error || resJson.message || 'خطأ من خادم Google Apps Script');
+                    }
+                } catch (parseErr) {
+                    if (parseErr.message && !parseErr.message.includes('JSON')) throw parseErr;
+                }
+
+                lastSyncError = "";
+                if (indicator) indicator.innerHTML = `<i class="fas fa-check-circle" style="color: var(--success)"></i> تم الحفظ في Drive (${sizeKB} KB)`;
+            } catch (err) {
+                lastSyncError = err.message || String(err);
+                console.error('pushToDrive error:', err);
+                if (indicator) indicator.innerHTML = '<i class="fas fa-exclamation-triangle" style="color: var(--danger)"></i> فشل الحفظ في Drive (اضغط للتفاصيل)';
+            } finally {
+                isPushingToDrive = false;
+                if (hasPendingPush) {
+                    hasPendingPush = false;
+                    pushToDrive();
+                }
             }
         }
 
-        const formatCurrency = (num) => Number(num || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ر.ع';
-        const getStatusBadge = (remaining, total) => {
-            if (remaining <= 0) return '<span class="badge success">مكتمل بالكامل</span>';
-            if (remaining >= total) return '<span class="badge danger">غير مسدد</span>';
-            return '<span class="badge warning">مسدد جزئياً</span>';
-        };
+        window.manualSyncCheck = function() {
+            const payloadKB = Math.round(JSON.stringify(appData).length / 1024);
+            const msg = lastSyncError
+                ? `❌ آخر خطأ مزامنة:\n${lastSyncError}\n\n📦 حجم البيانات الحالي: ${payloadKB} KB\n\nهل تريد إعادة محاولة الحفظ في Google Drive الآن؟`
+                : `✅ حالة المزامنة مستقرة.\n📦 حجم البيانات الحالي: ${payloadKB} KB\n\nهل تريد إجبار المزامنة مع Google Drive الآن؟`;
 
+            if (confirm(msg)) {
+                pushToDrive();
+            }
+        };
         function switchSession(sessId) {
             appData.viewingSessionId = sessId;
             renderUI();
