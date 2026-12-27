@@ -1806,6 +1806,9 @@
        let lastPostResponse = "";
         let lastLocalSaveOk = true;
 
+        let lastPostResponse = "";
+        let lastLocalSaveOk = true;
+
         async function pushToDrive() {
             ensureDataStructure();
             appData.lastUpdated = Date.now();
@@ -1837,12 +1840,15 @@
                 const resText = (await response.text()).trim();
                 lastPostResponse = resText.slice(0, 300);
 
-                // رفض الاستجابة إن كانت صفحة HTML أو نص خطأ صريح من Google Apps Script
-                if (!response.ok || resText.startsWith('<') || /exception|error|failed|not found/i.test(resText)) {
-                    throw new Error(`استجابة الخادم:\n${lastPostResponse || ('HTTP ' + response.status)}`);
+                if (!response.ok || resText.startsWith('<')) {
+                    throw new Error(`استجابة HTML/خطأ من الخادم (HTTP ${response.status}). تأكد من نشر New version في Apps Script.`);
                 }
 
-                // التحقق الإضافي من أن السحابة حفظت نفس الطابع الزمني فعلياً
+                const resJson = JSON.parse(resText);
+                if (resJson.status !== 'ok' || Number(resJson.savedLastUpdated) !== Number(appData.lastUpdated)) {
+                    throw new Error(`لم يؤكد الخادم حفظ البيانات الجديدة! رد الخادم:\n${lastPostResponse}`);
+                }
+
                 lastSyncError = "";
                 if (indicator) indicator.innerHTML = `<i class="fas fa-check-circle" style="color: var(--success)"></i> تم الحفظ في Drive (${sizeKB} KB)`;
             } catch (err) {
@@ -1864,19 +1870,47 @@
             const localInfo = `الدورة: ${localSess.name} | مصروفات: ${localSess.expenses.length} | مساهمون: ${localSess.shareholders.length} | ديون: ${localSess.debts.length}`;
 
             let driveStatusText = "جاري الفحص...";
+            let driveObj = null;
             try {
                 const res = await fetch(GOOGLE_SCRIPT_URL + '?t=' + Date.now(), { method: 'GET', redirect: 'follow', cache: 'no-store' });
                 const txt = await res.text();
                 const d = JSON.parse(txt);
-                const dSess = Array.isArray(d.sessions)
-                    ? (d.sessions.find(s => s.id === localSess.id) || d.sessions[d.sessions.length - 1])
-                    : null;
-                driveStatusText = dSess
-                    ? `تاريخ السحابة: ${new Date(Number(d.lastUpdated) || 0).toLocaleString()}\nمصروفات السحابة: ${dSess.expenses.length} | مساهمون: ${dSess.shareholders.length} | ديون: ${dSess.debts.length}`
-                    : `السحابة لا تحتوي على sessions! الرد:\n${txt.slice(0, 150)}`;
+                if (isValidAppDataObject(d)) {
+                    driveObj = d;
+                    const dSess = Array.isArray(d.sessions)
+                        ? (d.sessions.find(s => s.id === localSess.id) || d.sessions[d.sessions.length - 1])
+                        : null;
+                    driveStatusText = dSess
+                        ? `وقت السحابة: ${new Date(Number(d.lastUpdated) || 0).toLocaleString()}\nالدورة: ${dSess.name} | مصروفات: ${dSess.expenses.length} | مساهمون: ${dSess.shareholders.length} | ديون: ${dSess.debts.length}`
+                        : `الرد:\n${txt.slice(0, 150)}`;
+                } else {
+                    driveStatusText = `رد غير متوقع:\n${txt.slice(0, 150)}`;
+                }
             } catch (e) {
                 driveStatusText = `تعذر قراءة السحابة: ${e.message}`;
             }
+
+            const choice = prompt(
+                `📦 حجم البيانات: ${payloadKB} KB | حفظ الجهاز: ${lastLocalSaveOk ? '✅' : '❌'}\n` +
+                `🕒 وقت الجهاز: ${new Date(Number(appData.lastUpdated) || 0).toLocaleString()}\n` +
+                `📱 بيانات الجهاز:\n${localInfo}\n\n` +
+                `☁️ بيانات Google Drive الفعلية الآن:\n${driveStatusText}\n\n` +
+                `📡 آخر رد عند الحفظ:\n${lastPostResponse || 'لا يوجد بعد'}\n` +
+                (lastSyncError ? `\n❌ آخر خطأ:\n${lastSyncError}\n` : '') +
+                `\nاكتب (1) لرفع بيانات هذا الجهاز إلى Drive\nأو اكتب (2) لسحب أحدث بيانات من Drive إلى هذا الجهاز:`
+            );
+
+            if (choice === '1') {
+                pushToDrive();
+            } else if (choice === '2' && driveObj) {
+                appData = driveObj;
+                ensureDataStructure();
+                window.appData = appData;
+                saveToLocalStorageSafe();
+                renderUI();
+                alert('✅ تم سحب أحدث بيانات من Google Drive بنجاح!');
+            }
+        };
 
             const msg =
                 `📦 حجم البيانات: ${payloadKB} KB | حفظ الجهاز (LocalStorage): ${lastLocalSaveOk ? '✅ نجح' : '❌ ممتلئ/فشل'}\n` +
